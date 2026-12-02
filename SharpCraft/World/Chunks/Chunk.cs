@@ -338,8 +338,8 @@ internal class Chunk(Vec3<int> index, BlockRegistry blockRegistry)
         Block block = this[x, y, z];
 
         Block adjacentBlock;
-
-        bool isBlockOpaque = !(block.IsEmpty || blockRegistry.IsTransparent(block));
+        
+        bool hasGeometry = !block.IsEmpty;
 
         if (z == Last)
         {
@@ -349,7 +349,7 @@ internal class Chunk(Vec3<int> index, BlockRegistry blockRegistry)
         {
             adjacentBlock = this[x, y, z + 1];
         }
-        visibleFaces.ZPos = isBlockOpaque && (adjacentBlock.IsEmpty || blockRegistry.IsTransparent(adjacentBlock));
+        visibleFaces.ZPos = IsFaceVisible(adjacentBlock);
 
         if (z == 0)
         {
@@ -359,7 +359,7 @@ internal class Chunk(Vec3<int> index, BlockRegistry blockRegistry)
         {
             adjacentBlock = this[x, y, z - 1];
         }
-        visibleFaces.ZNeg = isBlockOpaque && (adjacentBlock.IsEmpty || blockRegistry.IsTransparent(adjacentBlock));
+        visibleFaces.ZNeg = IsFaceVisible(adjacentBlock);
 
         if (y == Last)
         {
@@ -369,7 +369,7 @@ internal class Chunk(Vec3<int> index, BlockRegistry blockRegistry)
         {
             adjacentBlock = this[x, y + 1, z];
         }
-        visibleFaces.YPos = isBlockOpaque && (adjacentBlock.IsEmpty || blockRegistry.IsTransparent(adjacentBlock));
+        visibleFaces.YPos = IsFaceVisible(adjacentBlock);
 
         if (y == 0)
         {
@@ -379,7 +379,7 @@ internal class Chunk(Vec3<int> index, BlockRegistry blockRegistry)
         {
             adjacentBlock = this[x, y - 1, z];
         }
-        visibleFaces.YNeg = isBlockOpaque && (adjacentBlock.IsEmpty || blockRegistry.IsTransparent(adjacentBlock));
+        visibleFaces.YNeg = IsFaceVisible(adjacentBlock);
 
 
         if (x == Last)
@@ -390,7 +390,7 @@ internal class Chunk(Vec3<int> index, BlockRegistry blockRegistry)
         {
             adjacentBlock = this[x + 1, y, z];
         }
-        visibleFaces.XPos = isBlockOpaque && (adjacentBlock.IsEmpty || blockRegistry.IsTransparent(adjacentBlock));
+        visibleFaces.XPos = IsFaceVisible(adjacentBlock);
 
         if (x == 0)
         {
@@ -400,9 +400,14 @@ internal class Chunk(Vec3<int> index, BlockRegistry blockRegistry)
         {
             adjacentBlock = this[x - 1, y, z];
         }
-        visibleFaces.XNeg = isBlockOpaque && (adjacentBlock.IsEmpty || blockRegistry.IsTransparent(adjacentBlock));
+        visibleFaces.XNeg = IsFaceVisible(adjacentBlock);
 
         return visibleFaces;
+        
+        bool IsFaceVisible(Block adjacent) =>
+            hasGeometry &&
+            (adjacent.IsEmpty ||
+             (blockRegistry.IsTransparent(adjacent) && block != adjacent));
     }
     
     public static Block[,,] GetBuffer()

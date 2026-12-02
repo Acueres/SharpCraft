@@ -9,6 +9,7 @@ using SharpCraft.World.Meshing;
 
 using System.Numerics;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using SDL;
 using static SDL.SDL3;
 
@@ -18,6 +19,13 @@ internal unsafe class VoxelFaceRenderer(GpuDevice device, GpuUploader uploader,
     TextureArray textureArray, GraphicsShader shader, MeshSink meshSink, SubmissionTracker submissionTracker, FrameProfiler profiler) : IDisposable
 {
     private record Retirement(GpuAllocation Allocation, Arena Arena, ulong SubmissionId);
+
+    private readonly record struct DrawCommandRange(uint CommandFirst, uint CommandCount, uint FaceCount);
+    
+    private readonly record struct CullingCounts(uint OpaqueCount, uint TransparentCount, int ResidentCount, int VisibleChunks);
+
+    private readonly record struct DrawBatch(Page Page, DrawCommandRange Range);
+    
     
     private readonly Sampler sampler = Sampler.CreateNearestRepeat(device);
     
@@ -31,6 +39,8 @@ internal unsafe class VoxelFaceRenderer(GpuDevice device, GpuUploader uploader,
     private const uint PageSlotCapacity = 1 << 15;
     private const uint MaxUploadFacesPerFrame = 1 << 17;
     
+    private static readonly uint CommandBytes = (uint)sizeof(SDL_GPUIndirectDrawCommand);
+    
     private readonly Arena opaqueArena = new(PageFaceCapacity, PageSlotCapacity, device);
     private readonly Arena transparentArena = new(PageFaceCapacity, PageSlotCapacity, device);
     
@@ -38,43 +48,91 @@ internal unsafe class VoxelFaceRenderer(GpuDevice device, GpuUploader uploader,
     private readonly Queue<Retirement> retirements = [];
     private long retiringBytes;
     
-    private readonly List<GpuAllocation> visibleOpaqueAllocations = [];
-    private readonly List<GpuAllocation> visibleTransparentAllocations = [];
-    private readonly List<(float Distance, MeshEntry Mesh)> visibleTransparentMeshes = [];
+    private readonly Dictionary<Page, List<GpuAllocation>> visibleOpaqueAllocationsPerPage = [];
+    private readonly List<DrawBatch> visibleOpaqueCommandRanges = [];
     
+    private readonly List<(float Distance, MeshEntry Mesh)> visibleTransparentMeshes = [];
+    private readonly List<DrawBatch> visibleTransparentCommandRanges = [];
+    
+    private readonly List<SDL_GPUIndirectDrawCommand> visibleCommands = [];
+    private bool commandsModified;
+
     public void Update(Camera camera)
     {
         long started = Stopwatch.GetTimestamp();
 
-        visibleOpaqueAllocations.Clear();
-        visibleTransparentAllocations.Clear();
-        visibleTransparentMeshes.Clear();
+        ResetVisibility();
+        
+        var cullingCounts = CollectVisibleMeshes(camera);
 
+        profiler.Timings.CullingMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        started = Stopwatch.GetTimestamp();
+        
+        BuildOpaqueCommands();
+        BuildTransparentCommands();
+
+        profiler.Timings.AssemblyMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        profiler.Rendering.ResidentChunks = cullingCounts.ResidentCount;
+        profiler.Rendering.VisibleChunks = cullingCounts.VisibleChunks;
+
+        profiler.Rendering.OpaqueFaces = cullingCounts.OpaqueCount;
+        profiler.Rendering.TransparentFaces = cullingCounts.TransparentCount;
+    }
+
+    private void ResetVisibility()
+    {
+        commandsModified = true;
+
+        visibleCommands.Clear();
+
+        visibleOpaqueCommandRanges.Clear();
+        foreach (var allocations in visibleOpaqueAllocationsPerPage.Values)
+        {
+            allocations.Clear();
+        }
+
+        visibleTransparentCommandRanges.Clear();
+        visibleTransparentMeshes.Clear();
+    }
+
+    private CullingCounts CollectVisibleMeshes(Camera camera)
+    {
         uint opaqueCount = 0;
         uint transparentCount = 0;
         int residentCount = 0;
         int visibleChunks = 0;
-
-        // Cull
+        
         foreach (var (index, mesh) in meshCache)
         {
             residentCount++;
-            
+
             var relativeIndex = (index - camera.Index) * Chunk.Size;
             var relativePosition = new Vector3(relativeIndex.X, relativeIndex.Y, relativeIndex.Z);
             relativePosition -= camera.LocalPosition;
-            
+
             Vector3 boundsCenter = relativePosition + new Vector3(LocalCenter);
             if (!camera.Frustum.Intersects(new CubeBound(boundsCenter, Chunk.HalfSize))) continue;
-            
+
             opaqueCount += mesh.OpaqueCount;
             transparentCount += mesh.TransparentCount;
 
             if (mesh is { OpaqueCount: 0, TransparentCount: 0 }) continue;
-            
+
             visibleChunks++;
-            
-            visibleOpaqueAllocations.AddRange(mesh.OpaqueAllocations);
+
+            foreach (var allocation in mesh.OpaqueAllocations)
+            {
+                if (allocation.CpuAllocation.Count == 0) continue;
+
+                if (!visibleOpaqueAllocationsPerPage.TryGetValue(allocation.Page, out var opaqueAllocations))
+                {
+                    visibleOpaqueAllocationsPerPage[allocation.Page] = [allocation];
+                }
+                else
+                {
+                    opaqueAllocations.Add(allocation);
+                }
+            }
 
             if (mesh.TransparentCount > 0)
             {
@@ -83,20 +141,86 @@ internal unsafe class VoxelFaceRenderer(GpuDevice device, GpuUploader uploader,
             }
         }
 
-        profiler.Timings.CullingMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        started = Stopwatch.GetTimestamp();
+        return new CullingCounts(opaqueCount, transparentCount, residentCount, visibleChunks);
+    }
 
+    private void BuildOpaqueCommands()
+    {
+        foreach (var (page, allocations) in visibleOpaqueAllocationsPerPage)
+        {
+            if (allocations.Count == 0)
+            {
+                visibleOpaqueAllocationsPerPage.Remove(page);
+                continue;
+            }
+
+            uint commandFirst = (uint)visibleCommands.Count;
+            uint faceCount = 0;
+            uint commandCount = 0;
+
+            foreach (var allocation in allocations)
+            {
+                faceCount += allocation.CpuAllocation.Count;
+                commandCount++;
+
+                var command = CreateDrawCommand(allocation);
+                visibleCommands.Add(command);
+            }
+
+            DrawCommandRange range = new(commandFirst, commandCount, faceCount);
+
+            visibleOpaqueCommandRanges.Add(new DrawBatch(page, range));
+        }
+    }
+
+    private void BuildTransparentCommands()
+    {
         var transparentOrdered = visibleTransparentMeshes
             .OrderByDescending(x => x.Distance);
-        var transparentAllocations = transparentOrdered.SelectMany(x => x.Mesh.TransparentAllocations);
-        visibleTransparentAllocations.AddRange(transparentAllocations);
+        var transparentAllocations = new Queue<GpuAllocation>(transparentOrdered
+            .SelectMany(x => x.Mesh.TransparentAllocations));
 
-        profiler.Timings.AssemblyMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        profiler.Rendering.ResidentChunks = residentCount;
-        profiler.Rendering.VisibleChunks = visibleChunks;
+        while (transparentAllocations.TryPeek(out var allocation))
+        {
+            var page = allocation.Page;
+            uint commandFirst = (uint)visibleCommands.Count;
+            uint faceCount = 0;
+            uint commandCount = 0;
 
-        profiler.Rendering.OpaqueFaces = opaqueCount;
-        profiler.Rendering.TransparentFaces = transparentCount;
+            do
+            {
+                transparentAllocations.Dequeue();
+
+                faceCount += allocation.CpuAllocation.Count;
+                commandCount++;
+
+                var command = CreateDrawCommand(allocation);
+                visibleCommands.Add(command);
+            } while (transparentAllocations.TryPeek(out allocation) && allocation.Page == page);
+
+            DrawCommandRange range = new(commandFirst, commandCount, faceCount);
+
+            visibleTransparentCommandRanges.Add(new DrawBatch(page, range));
+        }
+    }
+
+    private static SDL_GPUIndirectDrawCommand CreateDrawCommand(GpuAllocation allocation)
+    {
+        return new SDL_GPUIndirectDrawCommand
+        {
+            num_vertices = 6,
+            num_instances = allocation.CpuAllocation.Count,
+            first_vertex = 0,
+            first_instance = allocation.CpuAllocation.First
+        };
+    }
+
+    public void Prepare()
+    {
+        if (!commandsModified) return;
+        
+        uploader.Upload(CollectionsMarshal.AsSpan(visibleCommands));
+        commandsModified = false;
     }
 
     public bool ProcessMeshUpdates()
@@ -286,7 +410,7 @@ internal unsafe class VoxelFaceRenderer(GpuDevice device, GpuUploader uploader,
             (nint)(&uniform),
             (uint)sizeof(CameraUniformGpu)
         );
-        
+
         // Upload texture
         SDL_GPUTextureSamplerBinding textureBinding = new()
         {
@@ -300,69 +424,68 @@ internal unsafe class VoxelFaceRenderer(GpuDevice device, GpuUploader uploader,
             &textureBinding,
             1
         );
-        
+
         // Draw opaque
         GpuDevice.BeginGpuPass(commandBuffer, GpuPass.Opaque);
         SDL_BindGPUGraphicsPipeline(renderPass, opaquePipeline.Handle);
 
-        uint submittedOpaqueFaces = 0;
-        foreach (var opaqueAllocation in visibleOpaqueAllocations)
-        {
-            DrawAllocation(opaqueAllocation, renderPass);
-            submittedOpaqueFaces += opaqueAllocation.CpuAllocation.Count;
-        }
+        var (submittedOpaqueFaces, submittedOpaqueCommands) =
+            DrawBatches(visibleOpaqueCommandRanges, renderPass);
 
         GpuDevice.EndGpuPass(commandBuffer);
 
         profiler.Rendering.SubmittedOpaqueFaces = submittedOpaqueFaces;
-        
+        profiler.Rendering.SubmittedOpaqueCommands = submittedOpaqueCommands;
+        profiler.Rendering.OpaqueDrawCalls += visibleOpaqueCommandRanges.Count;
+
         //Draw transparent
         GpuDevice.BeginGpuPass(commandBuffer, GpuPass.Transparent);
         SDL_BindGPUGraphicsPipeline(renderPass, transparentPipeline.Handle);
-        
-        uint submittedTransparentFaces = 0;
-        foreach (var transparentAllocation in visibleTransparentAllocations)
-        {
-            DrawAllocation(transparentAllocation, renderPass);
-            submittedTransparentFaces += transparentAllocation.CpuAllocation.Count;
-        }
+
+        var (submittedTransparentFaces, submittedTransparentCommands) =
+            DrawBatches(visibleTransparentCommandRanges, renderPass);
 
         GpuDevice.EndGpuPass(commandBuffer);
 
         profiler.Rendering.SubmittedTransparentFaces = submittedTransparentFaces;
+        profiler.Rendering.SubmittedTransparentCommands = submittedTransparentCommands;
+        profiler.Rendering.TransparentDrawCalls += visibleTransparentCommandRanges.Count;
     }
-    
-    private void DrawAllocation(
-        GpuAllocation allocation,
+
+    private (uint Faces, uint Commands) DrawBatches(List<DrawBatch> batches,
         SDL_GPURenderPass* renderPass)
     {
-        if (allocation.CpuAllocation.Count == 0)
+        uint submittedFaces = 0;
+        uint submittedCommands = 0;
+        foreach (var (page, range) in batches)
         {
-            return;
+            BindBuffers(renderPass, page.FaceBuffer, page.SlotBuffer);
+
+            SDL_DrawGPUPrimitivesIndirect(renderPass, uploader.DrawCommandBufferHandle,
+                range.CommandFirst * CommandBytes, range.CommandCount);
+
+            submittedFaces += range.FaceCount;
+            submittedCommands += range.CommandCount;
+            profiler.Rendering.TerrainDrawCalls++;
         }
 
+        return (submittedFaces, submittedCommands);
+    }
+
+    private static void BindBuffers(SDL_GPURenderPass* renderPass, BlockFaceBuffer faceBuffer, SlotRecordBuffer slotBuffer)
+    {
         SDL_GPUBufferBinding vertexBinding = new()
         {
-            buffer = allocation.Page.FaceBuffer.Handle,
+            buffer = faceBuffer.Handle,
             offset = 0
         };
 
         SDL_BindGPUVertexBuffers(renderPass, 0, &vertexBinding, 1);
         
         SDL_GPUBuffer** buffers = stackalloc SDL_GPUBuffer*[1];
-        buffers[0] = allocation.Page.SlotBuffer.Handle;
+        buffers[0] = slotBuffer.Handle;
         
         SDL_BindGPUVertexStorageBuffers(renderPass, 0, buffers, 1);
-
-        SDL_DrawGPUPrimitives(
-            renderPass,
-            num_vertices: 6,
-            num_instances: allocation.CpuAllocation.Count,
-            first_vertex: 0,
-            first_instance: allocation.CpuAllocation.First
-        );
-        
-        profiler.Rendering.TerrainDrawCalls++;
     }
 
     private bool disposed;

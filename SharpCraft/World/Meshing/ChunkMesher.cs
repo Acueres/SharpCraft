@@ -18,9 +18,7 @@ internal class ChunkMesher(BlockRegistry blockRegistry)
             int x = blockIndex.X;
             int y = blockIndex.Y;
             int z = blockIndex.Z;
-
-            //Vector3 position = new Vector3(x, y, z) + chunk.Position;
-
+            
             FacesData<LightValue> lightValues = chunk.Light!.GetFacesLight(visibleFaces, neighbors, x, y, z);
             Block block = chunk[x, y, z];
             bool isTransparent = blockRegistry.IsTransparent(block);

@@ -193,6 +193,8 @@ internal sealed unsafe class SpriteRenderer : IDisposable
         {
             return;
         }
+        
+        GpuDevice.BeginGpuPass(commandBuffer, GpuPass.Ui);
 
         Vector4 screen = new(screenWidth, screenHeight, 0f, 0f);
 
@@ -254,6 +256,8 @@ internal sealed unsafe class SpriteRenderer : IDisposable
                 first_instance: 0
             );
         }
+        
+        GpuDevice.EndGpuPass(commandBuffer);
     }
 
     private void AddBatch(SDL_GPUTexture* texture, SamplerType samplerType)

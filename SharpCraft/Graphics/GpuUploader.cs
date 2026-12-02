@@ -21,9 +21,13 @@ internal unsafe class GpuUploader : IDisposable
     private readonly SubmissionTracker submissionTracker;
     private readonly FrameProfiler profiler;
     
+    private readonly DrawCommandBuffer drawCommandBuffer;
+    private readonly DrawCommandTransferBuffer drawTransferBuffer;
+    
     private readonly Stack<TransferBuffer> freeBuffers = [];
     private readonly Queue<TransferBuffer> inflightBuffers = [];
     
+    private const byte DrawCommandBufferInitialSize = 64;
     private const uint TransferCapacityBytes = 1 << 19;
     private const byte TransferBufferCount = 64;
 
@@ -32,11 +36,16 @@ internal unsafe class GpuUploader : IDisposable
     // Accurate only after RecycleBuffers has run for the current frame
     public int StagingBuffersInFlight => inflightBuffers.Count;
 
+    public SDL_GPUBuffer* DrawCommandBufferHandle => drawCommandBuffer.Handle;
+
     public GpuUploader(GpuDevice device, SubmissionTracker submissionTracker, FrameProfiler profiler)
     {
         this.device = device;
         this.submissionTracker = submissionTracker;
         this.profiler = profiler;
+
+        drawCommandBuffer = new DrawCommandBuffer(DrawCommandBufferInitialSize, device);
+        drawTransferBuffer = new DrawCommandTransferBuffer(DrawCommandBufferInitialSize, device);
         
         SDL_GPUTransferBufferCreateInfo vertexTransferInfo = new()
         {
@@ -46,7 +55,7 @@ internal unsafe class GpuUploader : IDisposable
 
         for (int i = 0; i < TransferBufferCount; i++)
         {
-            var vertexTransfer = SDL_CreateGPUTransferBuffer(device.Handle, &vertexTransferInfo);
+            var vertexTransfer = device.CreateTransferBuffer(&vertexTransferInfo);
             if (vertexTransfer == null)
             {
                 SdlRuntime.Throw("Failed to create face transfer buffer");
@@ -345,6 +354,73 @@ internal unsafe class GpuUploader : IDisposable
         }
     }
 
+    public void Upload(ReadOnlySpan<SDL_GPUIndirectDrawCommand> data)
+    {
+        if (data.Length == 0)
+        {
+            return;
+        }
+
+        long stagingStarted = Stopwatch.GetTimestamp();
+        drawCommandBuffer.EnsureSize((uint)data.Length);
+        drawTransferBuffer.EnsureSize((uint)data.Length);
+
+        // Upload
+        uint bytes = (uint)sizeof(SDL_GPUIndirectDrawCommand);
+        uint totalBytes = checked((uint)data.Length * bytes);
+
+        nint drawCommandDest = SDL_MapGPUTransferBuffer(device.Handle, drawTransferBuffer.Handle, true);
+        if (drawCommandDest == IntPtr.Zero)
+        {
+            SdlRuntime.Throw("Failed to map transfer buffer");
+        }
+
+        Span<SDL_GPUIndirectDrawCommand> stagedCommands = new(
+            (byte*)drawCommandDest, data.Length);
+
+        for (int i = 0; i < data.Length; i++)
+        {
+            stagedCommands[i] = data[i];
+        }
+
+        SDL_UnmapGPUTransferBuffer(device.Handle, drawTransferBuffer.Handle);
+        profiler.Timings.UploadStagingMilliseconds += Stopwatch.GetElapsedTime(stagingStarted).TotalMilliseconds;
+        long recordingStarted = Stopwatch.GetTimestamp();
+
+        SDL_GPUCommandBuffer* commandBuffer = SDL_AcquireGPUCommandBuffer(device.Handle);
+        if (commandBuffer == null)
+        {
+            SdlRuntime.Throw("Failed to acquire GPU command buffer");
+        }
+
+        SDL_GPUCopyPass* copyPass = SDL_BeginGPUCopyPass(commandBuffer);
+
+        SDL_GPUTransferBufferLocation source = new()
+        {
+            transfer_buffer = drawTransferBuffer.Handle,
+            offset = 0
+        };
+
+        SDL_GPUBufferRegion destination = new()
+        {
+            buffer = drawCommandBuffer.Handle,
+            offset = 0,
+            size = totalBytes
+        };
+
+        SDL_UploadToGPUBuffer(copyPass, &source, &destination, true);
+
+        SDL_EndGPUCopyPass(copyPass);
+        profiler.Timings.UploadCommandsMilliseconds += Stopwatch.GetElapsedTime(recordingStarted).TotalMilliseconds;
+        long submitStarted = Stopwatch.GetTimestamp();
+
+        submissionTracker.Submit(commandBuffer);
+
+        profiler.Timings.SubmitMilliseconds += Stopwatch.GetElapsedTime(submitStarted).TotalMilliseconds;
+        profiler.Rendering.UploadJobs++;
+        profiler.Rendering.IndirectUploadBytes += totalBytes;
+    }
+
     public void Upload(TextureArray textureArray)
     {
         uint bytesPerLayer = textureArray.Width * textureArray.Height * 4;
@@ -601,14 +677,17 @@ internal unsafe class GpuUploader : IDisposable
     {
         if (disposed) return;
 
+        drawCommandBuffer.Dispose();
+        drawTransferBuffer.Dispose();
+        
         while (freeBuffers.TryPop(out var buffer))
         {
-            SDL_ReleaseGPUTransferBuffer(device.Handle, (SDL_GPUTransferBuffer*)buffer.Handle);
+            device.ReleaseTransferBuffer((SDL_GPUTransferBuffer*)buffer.Handle);
         }
         
         while (inflightBuffers.TryDequeue(out var buffer))
         {
-            SDL_ReleaseGPUTransferBuffer(device.Handle, (SDL_GPUTransferBuffer*)buffer.Handle);
+            device.ReleaseTransferBuffer((SDL_GPUTransferBuffer*)buffer.Handle);
         }
         
         disposed = true;

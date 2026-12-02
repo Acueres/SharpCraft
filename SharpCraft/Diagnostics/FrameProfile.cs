@@ -60,11 +60,16 @@ internal struct RenderStatistics
     public uint OpaqueFaces;
     public uint TransparentFaces;
     public int TerrainDrawCalls;
+    public int OpaqueDrawCalls;
+    public int TransparentDrawCalls;
     public int UiDrawCalls;
     public long TerrainUploadBytes;
     public long UiUploadBytes;
+    public long IndirectUploadBytes;
     public uint SubmittedOpaqueFaces;
     public uint SubmittedTransparentFaces;
+    public uint SubmittedOpaqueCommands;
+    public uint SubmittedTransparentCommands;
     public int UploadJobs;
     public int TransferBufferWaits;
     public int SkippedFrames;
@@ -115,6 +120,7 @@ internal readonly record struct FrameProfile(
     StreamingStatistics Streaming,
     double TerrainUploadBytesPerFrame,
     double UiUploadBytesPerFrame,
+    double IndirectUploadBytesPerFrame,
     double TransferBufferWaitsPerFrame,
     double MainThreadAllocatedBytesPerFrame,
     GpuResourceUsage GpuResources,

@@ -141,6 +141,8 @@ internal unsafe class Renderer : IDisposable
             UpdateWorld(camera);
         }
 
+        voxelRenderer.Prepare();
+
         Draw(frame, camera);
     }
 
@@ -216,15 +218,14 @@ internal unsafe class Renderer : IDisposable
         );
 
         voxelRenderer.Draw(frame.CommandBuffer, renderPass, mvp, camera.Index, camera.LocalPosition);
-
-        GpuDevice.BeginGpuPass(frame.CommandBuffer, GpuPass.Ui);
+        
         spriteRenderer.Render(
             frame.CommandBuffer,
             renderPass,
             frame.Width,
             frame.Height
         );
-        GpuDevice.EndGpuPass(frame.CommandBuffer);
+        
         profiler.Rendering.UiDrawCalls = spriteRenderer.DrawCallCount;
 
         SDL_EndGPURenderPass(renderPass);

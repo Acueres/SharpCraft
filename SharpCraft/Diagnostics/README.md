@@ -55,7 +55,7 @@ readback, forced collection, or per-frame memory/driver inspection is added.
 
 1. **Frame / CPU**: mean/min/P95/max main-thread wall time per scope. Indented
    rows are nested in the row above, so values overlap and cannot be summed;
-   "(all)" scopes cover terrain and UI. Below: managed heap, process private
+   "(all)" scopes cover terrain, UI, and indirect-command uploads. Below: managed heap, process private
    bytes, main-thread allocation per frame, cumulative GC counts and allocation.
 2. **Streaming**: per stage queue depth, running/workers, jobs/s and cumulative
    outcomes; job duration (last 128 finished) and queue wait P95 (last 128
@@ -68,6 +68,11 @@ readback, forced collection, or per-frame memory/driver inspection is added.
    used slots, requested faces vs. power-of-two rounded capacity (packing
    efficiency), and free faces with the largest free block (fragmentation).
    Retiring allocations still count as requested until released.
+   Indirect command and batch counts are shown separately for opaque and transparent
+   draws. Command-upload bytes have their own last-frame value and interval average
+   (including zero-upload frames); upload totals and benchmark totals include them.
+   Submitted counts reset every frame, including skipped frames. Unchanged frames
+   can draw commands without uploading them again.
 4. **Benchmarks**: scene, run state and the run summary; in interactive mode only
    the command-line hint.
 

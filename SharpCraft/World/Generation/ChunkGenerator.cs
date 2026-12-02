@@ -15,7 +15,7 @@ internal class ChunkGenerator(BlockRegistry blockRegistry, BenchmarkTerrain? ben
         Chunk chunk = new(index, blockRegistry);
         Block[,,] buffer = Chunk.GetBuffer();
 
-        var block = blockRegistry.GetNumericId("sandstone");
+        var block = blockRegistry.GetNumericId("sand");
 
         int chunkWorldX = index.X * Chunk.Size;
         int chunkWorldY = index.Y * Chunk.Size;

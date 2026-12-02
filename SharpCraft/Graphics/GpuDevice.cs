@@ -89,17 +89,29 @@ internal unsafe class GpuDevice : IGpuBufferDevice, IDisposable
             resources.AddBuffer((nint)buffer, info->size);
             return buffer;
         }
-        catch
+        catch (Exception ex)
         {
             SDL_ReleaseGPUBuffer(device, buffer);
             throw;
         }
     }
 
+    public SDL_GPUTransferBuffer* CreateTransferBuffer(SDL_GPUTransferBufferCreateInfo* info)
+    {
+        SDL_GPUTransferBuffer* buffer = SDL_CreateGPUTransferBuffer(device, info);
+        if (buffer == null) return null;
+        return buffer;
+    }
+
     public void ReleaseBuffer(SDL_GPUBuffer* buffer)
     {
         resources.RemoveBuffer((nint)buffer);
         SDL_ReleaseGPUBuffer(device, buffer);
+    }
+    
+    public void ReleaseTransferBuffer(SDL_GPUTransferBuffer* buffer)
+    {
+        SDL_ReleaseGPUTransferBuffer(device, buffer);
     }
 
     public SDL_GPUTexture* CreateTexture(SDL_GPUTextureCreateInfo* info)

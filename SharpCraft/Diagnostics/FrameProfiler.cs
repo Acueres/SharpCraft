@@ -36,6 +36,7 @@ internal sealed class FrameProfiler : IDisposable
     private double elapsedMilliseconds;
     private long terrainUploadBytes;
     private long uiUploadBytes;
+    private long indirectUploadBytes;
     private long transferBufferWaits;
     private long allocatedBytes;
     private int stagingPeak;
@@ -55,13 +56,18 @@ internal sealed class FrameProfiler : IDisposable
         // Geometry gauges persist when the world is unchanged. Activity never does
         Rendering.SubmittedOpaqueFaces = 0;
         Rendering.SubmittedTransparentFaces = 0;
+        Rendering.SubmittedOpaqueCommands = 0;
+        Rendering.SubmittedTransparentCommands = 0;
         Rendering.UploadJobs = 0;
         Rendering.TransferBufferWaits = 0;
         Rendering.SkippedFrames = 0;
         Rendering.TerrainDrawCalls = 0;
+        Rendering.OpaqueDrawCalls = 0;
+        Rendering.TransparentDrawCalls = 0;
         Rendering.UiDrawCalls = 0;
         Rendering.TerrainUploadBytes = 0;
         Rendering.UiUploadBytes = 0;
+        Rendering.IndirectUploadBytes = 0;
     }
 
     public void EndWork()
@@ -90,6 +96,7 @@ internal sealed class FrameProfiler : IDisposable
         elapsedMilliseconds += frameMilliseconds;
         terrainUploadBytes += Rendering.TerrainUploadBytes;
         uiUploadBytes += Rendering.UiUploadBytes;
+        indirectUploadBytes += Rendering.IndirectUploadBytes;
         transferBufferWaits += Rendering.TransferBufferWaits;
         allocatedBytes += mainThreadAllocatedBytes;
         stagingPeak = Math.Max(stagingPeak, TerrainMemory.StagingBuffersInFlight);
@@ -144,6 +151,7 @@ internal sealed class FrameProfiler : IDisposable
             Streaming,
             terrainUploadBytes * scale,
             uiUploadBytes * scale,
+            indirectUploadBytes * scale,
             transferBufferWaits * scale,
             allocatedBytes * scale,
             readGpuResources(),
@@ -154,6 +162,7 @@ internal sealed class FrameProfiler : IDisposable
         elapsedMilliseconds = 0;
         terrainUploadBytes = 0;
         uiUploadBytes = 0;
+        indirectUploadBytes = 0;
         transferBufferWaits = 0;
         allocatedBytes = 0;
         stagingPeak = 0;

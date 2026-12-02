@@ -14,7 +14,7 @@ internal sealed class DetailedReport : IDisposable
 {
     private static readonly string[] PageNames = ["FRAME / CPU", "STREAMING", "RENDERER / RESOURCES", "BENCHMARKS"];
 
-    // Display order; indentation marks scopes nested in the row above. "(all)" covers terrain and UI
+    // Display order; indentation marks scopes nested in the row above. "(all)" includes indirect uploads
     private static readonly (CpuMetric Metric, string Name)[] CpuRowOrder =
     [
         (CpuMetric.Work, "Main work"),
@@ -23,7 +23,7 @@ internal sealed class DetailedReport : IDisposable
         (CpuMetric.Completions, "  Pipeline results"),
         (CpuMetric.Renderer, "Renderer incl. UI"),
         (CpuMetric.Culling, "  Culling"),
-        (CpuMetric.Assembly, "  Transparent sort"),
+        (CpuMetric.Assembly, "  Sort / build commands"),
         (CpuMetric.TerrainUpload, "  Terrain upload"),
         (CpuMetric.Recording, "  Scene commands"),
         (CpuMetric.Ui, "  UI prepare / upload"),
@@ -224,10 +224,12 @@ internal sealed class DetailedReport : IDisposable
         rows.Add($"Device      {device.DeviceName} ({device.DriverName})");
         rows.Add(F($"Chunks      {r.ResidentChunks:N0} resident | {r.VisibleChunks:N0} visible"));
         rows.Add(F($"Draws       {r.TerrainDrawCalls:N0} terrain | {r.UiDrawCalls} UI | {r.SkippedFrames} skipped frames"));
+        rows.Add(F($"Indirect    {r.SubmittedOpaqueCommands:N0} commands / {r.OpaqueDrawCalls:N0} batches opaque | {r.SubmittedTransparentCommands:N0} commands / {r.TransparentDrawCalls:N0} batches transparent"));
         rows.Add(F($"Faces       {N(r.SubmittedOpaqueFaces)} opaque | {N(r.SubmittedTransparentFaces)} transparent drawn"));
         rows.Add("");
         rows.Add(F(
-            $"Uploads     {r.UploadJobs} jobs, {Size(r.TerrainUploadBytes + r.UiUploadBytes)} last frame | avg terrain {Size(profile.TerrainUploadBytesPerFrame)}, UI {Size(profile.UiUploadBytesPerFrame)}"));
+            $"Uploads     {r.UploadJobs} jobs, {Size(r.TerrainUploadBytes + r.UiUploadBytes + r.IndirectUploadBytes)} last frame | avg terrain {Size(profile.TerrainUploadBytesPerFrame)}, UI {Size(profile.UiUploadBytesPerFrame)}"));
+        rows.Add(F($"Commands    upload {Size(r.IndirectUploadBytes)} last frame | {Size(profile.IndirectUploadBytesPerFrame)}/frame avg"));
         rows.Add(F($"Mesh queue  {t.QueuedMeshUpdates:N0} updates, {Size(t.QueuedMeshBytes)}"));
         rows.Add(F(
             $"Staging     peak {t.StagingBuffersInFlight}/{t.StagingBufferCount} in flight · {Size(t.StagingReservedBytes)} reserved | waits {profile.TransferBufferWaitsPerFrame:0.00}/frame, {profile.Timings.TransferBufferWaitMilliseconds:0.000} ms"));

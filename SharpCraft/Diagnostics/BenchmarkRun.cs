@@ -49,7 +49,7 @@ internal sealed class BenchmarkRun(BenchmarkOptions options)
             milliseconds += sample.Milliseconds;
             work += sample.Timings.WorkMilliseconds;
             maximum = Math.Max(maximum, sample.Milliseconds);
-            uploads += sample.Rendering.TerrainUploadBytes + sample.Rendering.UiUploadBytes;
+            uploads += sample.Rendering.TerrainUploadBytes + sample.Rendering.UiUploadBytes + sample.Rendering.IndirectUploadBytes;
             allocations += sample.AllocatedBytes;
             skipped += sample.Rendering.SkippedFrames;
             histogram[Math.Min((int)(sample.Milliseconds * 10), histogram.Length - 1)]++;
