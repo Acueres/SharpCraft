@@ -1,5 +1,15 @@
 #pragma pack_matrix(row_major)
 
+enum FaceDirection
+{
+    ZPos,
+    ZNeg,
+    XPos,
+    XNeg,
+    YPos,
+    YNeg
+};
+
 struct SlotRecordGpu
 {
     // Bytes 0–15
@@ -38,6 +48,7 @@ Texture2DArray cubeTextures : register(t0, space2);
 SamplerState cubeSampler : register(s0, space2);
 
 static const int ChunkSize = 16;
+static const float MicroUnitsPerBlock = 16.0;
 
 static const uint QuadCornerIndices[6] =
 {
@@ -78,53 +89,21 @@ struct VSOutput
     float Light : TEXCOORD2;
 };
 
-static const float3 FaceCorners[24] =
+float3 GetFaceCorner(uint direction, uint corner, float width, float height)
 {
-    // ZPos
-    float3(-0.5, -0.5,  0.5),
-    float3( 0.5, -0.5,  0.5),
-    float3( 0.5,  0.5,  0.5),
-    float3(-0.5,  0.5,  0.5),
-
-    // ZNeg
-    float3( 0.5, -0.5, -0.5),
-    float3(-0.5, -0.5, -0.5),
-    float3(-0.5,  0.5, -0.5),
-    float3( 0.5,  0.5, -0.5),
-
-    // XPos
-    float3( 0.5, -0.5,  0.5),
-    float3( 0.5, -0.5, -0.5),
-    float3( 0.5,  0.5, -0.5),
-    float3( 0.5,  0.5,  0.5),
-
-    // XNeg
-    float3(-0.5, -0.5, -0.5),
-    float3(-0.5, -0.5,  0.5),
-    float3(-0.5,  0.5,  0.5),
-    float3(-0.5,  0.5, -0.5),
-
-    // YPos
-    float3(-0.5,  0.5,  0.5),
-    float3( 0.5,  0.5,  0.5),
-    float3( 0.5,  0.5, -0.5),
-    float3(-0.5,  0.5, -0.5),
-
-    // YNeg
-    float3(-0.5, -0.5, -0.5),
-    float3( 0.5, -0.5, -0.5),
-    float3( 0.5, -0.5,  0.5),
-    float3(-0.5, -0.5,  0.5)
-};
-
-float3 GetFaceCorner(uint direction, uint corner)
-{
-    if (direction > 5)
+    float u = (corner == 1 || corner == 2) ? width : 0.0;
+    float v = corner >= 2 ? height : 0.0;
+    
+    switch (direction)
     {
-        return float3(0, 0, 0);
+        case ZPos: return float3(u, v, 0);
+        case ZNeg: return float3(width - u, v, 0);
+        case XPos: return float3(0, v, width - u);
+        case XNeg: return float3(0, v, u);
+        case YPos: return float3(u, 0, height - v);
+        case YNeg: return float3(u, 0, v);
+        default:   return float3(0, 0, 0);
     }
-
-    return FaceCorners[direction * 4 + corner];
 }
 
 float ComputeLight(uint packedLight)
@@ -157,19 +136,42 @@ VSOutput MainVS(VSInput input)
     float3 cameraRelativePosition = float3(relativeOffset);
     cameraRelativePosition = cameraRelativePosition - camera.LocalPosition;
     
-    uint localX = input.Uint0          & 0xFFu;
-    uint localY = (input.Uint0 >> 8u)  & 0xFFu;
-    uint localZ = (input.Uint0 >> 16u) & 0xFFu;
-    
+    uint microX = input.Uint0          & 0xFFu;
+    uint microY = (input.Uint0 >> 8u)  & 0xFFu;
+    uint microZ = (input.Uint0 >> 16u) & 0xFFu;
     uint direction = (input.Uint0 >> 24u) & 0x7u;
+
+    if (direction == XPos)
+    {
+        microX++;
+    }
+    else if (direction == YPos)
+    {
+        microY++;
+    }
+    else if (direction == ZPos)
+    {
+        microZ++;
+    }
+
+    uint width = (input.Uint1 & 0xFF) + 1;
+    uint height = ((input.Uint1 >> 8u) & 0xFFu) + 1;
+
+    float blockWidth = width / MicroUnitsPerBlock;
+    float blockHeight = height / MicroUnitsPerBlock;
+
     uint textureId = input.Uint2 & 0xFFFFu;
     uint packedLight = input.Uint3 & 0xFFu;
-    
-    cameraRelativePosition = cameraRelativePosition + float3(localX, localY, localZ);
-    cameraRelativePosition = cameraRelativePosition + GetFaceCorner(direction, corner);
+
+    float3 localAnchor = float3(microX, microY, microZ) / MicroUnitsPerBlock - 0.5;
+    float3 localVertex = localAnchor + GetFaceCorner(direction, corner, blockWidth, blockHeight);
+    cameraRelativePosition += localVertex;
+
+    float2 faceUv = FaceUvs[corner];
+    float2 faceUvScaled = faceUv * float2(blockWidth, blockHeight);
 
     output.Position = mul(float4(cameraRelativePosition, 1.0), camera.Mvp);
-    output.TexCoord = FaceUvs[corner];
+    output.TexCoord = faceUvScaled;
     output.TextureLayer = textureId;
     output.Light = ComputeLight(packedLight);
 

@@ -4,6 +4,15 @@ using System.Runtime.InteropServices;
 
 namespace SharpCraft.Rendering;
 
+internal enum VoxelDimension : byte
+{
+    Full = 16,
+    Half = 8,
+    Quarter = 4,
+    Eighth = 2,
+    Sixteenth = 1
+}
+
 /// <summary>
 /// Generalized axis-aligned quad: 16 bytes, stored as four uints.
 /// </summary>
@@ -63,13 +72,16 @@ internal struct VoxelFace
     public uint Uint3;
 
     public VoxelFace(
-        Vec3<byte> blockIndex,
+        Vec3<byte> anchor,
         byte direction,
+        byte widthMinus1,
+        byte heightMinus1,
         ushort textureId,
         ushort packedLight)
     {
-        Uint0 = ((uint)direction << 24) | ((uint)blockIndex.Z << 16) |
-                ((uint)blockIndex.Y << 8) | blockIndex.X;
+        Uint0 = ((uint)direction << 24) | ((uint)anchor.Z << 16) |
+                ((uint)anchor.Y << 8) | anchor.X;
+        Uint1 = ((uint)heightMinus1 << 8) | widthMinus1;
         Uint2 = textureId;
         Uint3 = packedLight;
     }
